@@ -181,3 +181,20 @@ function historyButtons(){$('undo-design').disabled=!history.past.length;$('redo
 function checkpoint(){const next=JSON.stringify(state.items);if(next===history.last)return;history.past.push(history.last);if(history.past.length>50)history.past.shift();history.last=next;history.future=[];historyButtons()}
 async function restoreHistory(undo){const src=undo?history.past:history.future,dst=undo?history.future:history.past;if(!src.length||!state.current)return;dst.push(history.last);history.last=src.pop();state.items=JSON.parse(history.last);clearReplacements();await rebuildFurniture();historyButtons()}
 button('undo-design',()=>restoreHistory(true));button('redo-design',()=>restoreHistory(false));
+
+async function projectJobs(){
+ if(!state.current)return;
+ const pid=state.current.id,jobs=await api('/jobs');
+ if(state.current?.id!==pid)return;
+ const host=$('project-jobs');host.replaceChildren();
+ const list=jobs.filter(j=>j.project_id===pid);
+ if(!list.length)host.textContent='No AI jobs for this room.';
+ for(const j of list){
+  const p=document.createElement('p');p.textContent=j.kind+' · '+j.status+(j.error?' · '+j.error:'');host.append(p);
+  if(j.status==='needs_recheck'&&j.prediction_id){
+   const b=document.createElement('button');b.className='btn btn-outline';b.textContent='Recheck (no new generation)';
+   b.onclick=async()=>{b.disabled=true;try{await json('/jobs/'+j.id+'/recheck',{});notify('Checking existing prediction. Refresh status shortly.');await projectJobs()}catch(e){notify(e.message,true)}finally{b.disabled=false}};host.append(b);
+  }
+ }
+}
+button('refresh-jobs',async()=>{try{await projectJobs();const p=await api('/projects/'+state.current.id);if(p.id===state.current.id){state.current.empty_image_path=p.empty_image_path;state.current.depth_image_path=p.depth_image_path;setEmptyPreview();renderDepth()}}catch(e){notify(e.message,true)}});

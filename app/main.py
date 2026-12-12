@@ -339,6 +339,63 @@ def wavespeed_upload(client: httpx.Client, file_path: Path, key: str) -> str:
     return ticket["download_url"]
 
 
+
+def complete_job(client, job, data):
+    """Retain provider result and attach validated asset atomically."""
+    from app.assets import persist
+    from app.costs import mark
+    outputs = data.get("outputs") or []
+    output = outputs[0] if outputs else None
+    if isinstance(output, dict):
+        output = output.get("url") or output.get("model") or output.get("glb")
+    if not isinstance(output, str) or not output.startswith("https://"):
+        raise ValueError("Provider returned no HTTPS output asset")
+    update_job(job["id"], output_url=output)
+    local = persist(client, output, job["kind"], MEDIA)
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if job["kind"] == "empty_room":
+            db.execute("UPDATE projects SET empty_image_path=?,updated_at=? WHERE id=?", (local,utcnow(),job["project_id"]))
+        elif job["kind"] == "depth_map":
+            db.execute("UPDATE projects SET depth_image_path=?,updated_at=? WHERE id=?", (local,utcnow(),job["project_id"]))
+        else:
+            db.execute("UPDATE products SET model_path=?,status='generated_unverified' WHERE id=?", (local,job["product_id"]))
+        db.execute("UPDATE jobs SET status='completed',error=NULL,updated_at=? WHERE id=?",(utcnow(),job["id"]))
+        mark(db,job["id"],"completed")
+
+def recheck_job(job_id):
+    try:
+        job=one("jobs",job_id)
+        key=ws_key()
+        with httpx.Client(timeout=httpx.Timeout(100.0,connect=15.0),follow_redirects=False) as client:
+            result=client.get(f"{API}/predictions/{job['prediction_id']}/result",headers={"Authorization":f"Bearer {key}"})
+            result.raise_for_status()
+            body=result.json(); data=body.get("data",body)
+            status=data.get("status","running")
+            if status=="completed":
+                complete_job(client,job,data)
+            elif status in FINISHED:
+                update_job(job_id,status="failed",error=str(data.get("error") or status)[:800])
+            else:
+                update_job(job_id,status="needs_recheck",error="Prediction still processing; recheck later without resubmitting.")
+    except Exception as exc:
+        update_job(job_id,status="needs_recheck",error=f"{type(exc).__name__}: {str(exc)[:700]}")
+
+@app.post("/api/jobs/{job_id}/recheck",status_code=202)
+def recheck_prediction(job_id:str):
+    ws_key()
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        job=db.execute("SELECT * FROM jobs WHERE id=?",(job_id,)).fetchone()
+        if not job:raise HTTPException(404,"Job not found")
+        if job["status"]=="completed":return dict(job)
+        if job["status"]!="needs_recheck" or not job["prediction_id"]:
+            raise HTTPException(409,"Only interrupted jobs with a known prediction ID can be rechecked; inspect WaveSpeed History otherwise.")
+        db.execute("UPDATE jobs SET status='running',updated_at=? WHERE id=?",(utcnow(),job_id))
+    threading.Thread(target=recheck_job,args=(job_id,),daemon=True).start()
+    return one("jobs",job_id)
+
+
 def process_job(job_id: str):
     """Development-only worker thread. No POST retries (to avoid duplicate billing)."""
     try:
@@ -380,30 +437,7 @@ def process_job(job_id: str):
                 data = result.json().get("data", result.json())
                 status = data.get("status", "running")
                 if status == "completed":
-                    outputs = data.get("outputs") or []
-                    output = outputs[0] if outputs else None
-                    if isinstance(output, dict):
-                        output = output.get("url") or output.get("model") or output.get("glb")
-                    if not isinstance(output, str) or not output.startswith("https://"):
-                        raise ValueError("Provider returned no HTTPS output asset")
-                    update_job(job_id, status="running", output_url=output)
-                    from app.assets import persist
-                    output = persist(client, output, job["kind"], MEDIA)
-                    if job["kind"] == "empty_room":
-                        with database() as db:
-                            db.execute("UPDATE projects SET empty_image_path=?,updated_at=? WHERE id=?",
-                                       (output, utcnow(), job["project_id"]))
-                    elif job["kind"]=="depth_map":
-                        with database() as db:
-                            db.execute("UPDATE projects SET depth_image_path=?,updated_at=? WHERE id=?",(output,utcnow(),job["project_id"]))
-                    else:
-                        with database() as db:
-                            db.execute("UPDATE products SET model_path=?,status='generated_unverified' WHERE id=?",
-                                       (output, job["product_id"]))
-                    update_job(job_id, status="completed", error=None)
-                    with database() as db:
-                        from app.costs import mark
-                        mark(db, job_id, "completed")
+                    complete_job(client, job, data)
                     return
                 if status in FINISHED:
                     update_job(job_id, status="failed", error=str(data.get("error") or status)[:800])
@@ -493,3 +527,6 @@ register_geometry(app, database, one)
 
 from app.costs import register as register_costs
 register_costs(app, database)
+# Single-process local pilot: recover interrupted records without submitting a new billed task.
+with database() as db:
+    db.execute("UPDATE jobs SET status='needs_recheck',error='Server restarted; recheck existing prediction or inspect provider history.' WHERE status IN ('queued','uploading','submitting','running')")

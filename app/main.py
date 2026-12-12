@@ -388,6 +388,7 @@ def process_job(job_id: str):
 
 
 class JobStart(BaseModel):
+    force: bool = False
     kind: Literal["empty_room", "furniture_3d"]
     project_id: str | None = None
     product_id: str | None = None
@@ -408,6 +409,12 @@ def start_job(payload: JobStart):
     target_kind = "project_id" if payload.kind == "empty_room" else "product_id"
     target_id = payload.project_id if payload.kind == "empty_room" else payload.product_id
     with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        target_table = "projects" if payload.kind == "empty_room" else "products"
+        asset_column = "empty_image_path" if payload.kind == "empty_room" else "model_path"
+        existing_asset = db.execute(f"SELECT {asset_column} FROM {target_table} WHERE id=?", (target_id,)).fetchone()
+        if existing_asset and existing_asset[0] and not payload.force:
+            raise HTTPException(409, "Asset already exists. Reuse it or explicitly request regeneration.")
         running = db.execute(f"SELECT id FROM jobs WHERE {target_kind}=? AND kind=? AND status IN ('queued','uploading','submitting','running','needs_recheck')",
                              (target_id, payload.kind)).fetchone()
         if running:
@@ -448,3 +455,6 @@ def styles():
 # Marketplace is a separate local pilot module.
 from app.marketplace import register as register_marketplace
 register_marketplace(app, database, ROOT)
+
+from app.design import register as register_design
+register_design(app, database, MEDIA, one)

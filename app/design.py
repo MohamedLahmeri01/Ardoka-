@@ -57,6 +57,8 @@ def overlaps(a,p,b,q,gap=0):
         if abs(dx*u[0]+dz*u[1]) >= ra+rb+gap-1e-7: return False
     return True
 def fits(room,item,p,items,products,gap=.08):
+    from app.geometry import blocked
+    if blocked(room,item,p):return False
     x,z=extent(p,item["rotation"])
     if p["height"]>room["height"] or abs(item["x"])+x>room["width"]/2+1e-7 or abs(item["z"])+z>room["depth"]/2+1e-7: return False
     return all(not overlaps(item,p,other,products[other["product_id"]],gap) for other in items if other["id"]!=item["id"])

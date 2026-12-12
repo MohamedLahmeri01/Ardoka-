@@ -103,6 +103,7 @@ def one(table: str, item_id: str) -> dict:
     result = dict(row)
     if table == "projects":
         result["scene"] = json.loads(result.pop("scene_json"))
+        result["architecture"] = json.loads(result.pop("architecture_json", "{}"))
     return result
 
 
@@ -115,6 +116,7 @@ def all_rows(table: str) -> list[dict]:
     if table == "projects":
         for result in results:
             result["scene"] = json.loads(result.pop("scene_json"))
+            result["architecture"] = json.loads(result.pop("architecture_json", "{}"))
     return results
 
 
@@ -244,7 +246,9 @@ def get_project(project_id: str):
 
 @app.put("/api/projects/{project_id}/room")
 def edit_room(project_id: str, info: RoomUpdate):
-    one("projects", project_id)
+    current = one("projects", project_id)
+    from app.geometry import Architecture, validate
+    validate({**current, **info.model_dump()}, Architecture.model_validate(current["architecture"]))
     with database() as db:
         db.execute("UPDATE projects SET width=?,depth=?,height=?,updated_at=? WHERE id=?",
                    (info.width, info.depth, info.height, utcnow(), project_id))
@@ -259,10 +263,13 @@ def save_scene(project_id: str, payload: SceneSave):
     with database() as db:
         by_id = {r["id"]: dict(r) for r in db.execute("SELECT * FROM products")}
     from app.design import overlaps
+    from app.geometry import blocked
     for item in payload.items:
         product = by_id.get(item.product_id)
         if not product:
             raise HTTPException(422, f"Unknown product: {item.product_id}")
+        if blocked(project,item.model_dump(),product):
+            raise HTTPException(422,"Furniture obstructs fixed architecture or door clearance")
         if product["height"] > project["height"]:
             raise HTTPException(422, f"{product['name']} exceeds room height")
         # Check bounding-box footprint after rotation, conservatively.
@@ -337,10 +344,10 @@ def process_job(job_id: str):
     try:
         job = one("jobs", job_id)
         key = ws_key()
-        if job["kind"] == "empty_room":
+        if job["kind"] in {"empty_room","depth_map"}:
             project = one("projects", job["project_id"])
             file_path = media_file(project["image_path"])
-            model = EDIT_MODEL
+            model = EDIT_MODEL if job["kind"]=="empty_room" else "wavespeed-ai/depth-anything-v3/image"
         else:
             product = one("products", job["product_id"])
             file_path = media_file(product["image_path"])
@@ -350,6 +357,8 @@ def process_job(job_id: str):
             upload_url = wavespeed_upload(client, file_path, key)
             if job["kind"] == "empty_room":
                 payload = {"prompt": "Remove ALL movable furniture, rugs, lighting accessories and decorations. Keep the EXACT original camera position and preserve walls, windows, doors, stairs, floors, ceilings, architecture and structural dimensions. A completely empty, clean room. Do not add new architecture.", "images": [upload_url], "output_format": "png"}
+            elif job["kind"]=="depth_map":
+                payload = {"image": upload_url,"colormap":"grayscale","output_format":"png"}
             else:
                 payload = {"image": upload_url, "resolution": "512", "texture_size": 1024,
                            "target_face_count": 50000, "remove_background": True}
@@ -382,6 +391,9 @@ def process_job(job_id: str):
                         with database() as db:
                             db.execute("UPDATE projects SET empty_image_path=?,updated_at=? WHERE id=?",
                                        (output, utcnow(), job["project_id"]))
+                    elif job["kind"]=="depth_map":
+                        with database() as db:
+                            db.execute("UPDATE projects SET depth_image_path=?,updated_at=? WHERE id=?",(output,utcnow(),job["project_id"]))
                     else:
                         with database() as db:
                             db.execute("UPDATE products SET model_path=?,status='generated_unverified' WHERE id=?",
@@ -398,7 +410,7 @@ def process_job(job_id: str):
 
 class JobStart(BaseModel):
     force: bool = False
-    kind: Literal["empty_room", "furniture_3d"]
+    kind: Literal["empty_room", "furniture_3d", "depth_map"]
     project_id: str | None = None
     product_id: str | None = None
 
@@ -406,7 +418,7 @@ class JobStart(BaseModel):
 @app.post("/api/jobs", status_code=202)
 def start_job(payload: JobStart):
     ws_key()
-    if payload.kind == "empty_room":
+    if payload.kind in {"empty_room","depth_map"}:
         if not payload.project_id:
             raise HTTPException(422, "project_id required")
         one("projects", payload.project_id)
@@ -415,12 +427,12 @@ def start_job(payload: JobStart):
             raise HTTPException(422, "product_id required")
         one("products", payload.product_id)
     item_id = uuid.uuid4().hex
-    target_kind = "project_id" if payload.kind == "empty_room" else "product_id"
-    target_id = payload.project_id if payload.kind == "empty_room" else payload.product_id
+    target_kind = "project_id" if payload.kind in {"empty_room","depth_map"} else "product_id"
+    target_id = payload.project_id if payload.kind in {"empty_room","depth_map"} else payload.product_id
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
-        target_table = "projects" if payload.kind == "empty_room" else "products"
-        asset_column = "empty_image_path" if payload.kind == "empty_room" else "model_path"
+        target_table = "projects" if payload.kind in {"empty_room","depth_map"} else "products"
+        asset_column = {"empty_room":"empty_image_path","depth_map":"depth_image_path","furniture_3d":"model_path"}[payload.kind]
         existing_asset = db.execute(f"SELECT {asset_column} FROM {target_table} WHERE id=?", (target_id,)).fetchone()
         if existing_asset and existing_asset[0] and not payload.force:
             raise HTTPException(409, "Asset already exists. Reuse it or explicitly request regeneration.")
@@ -467,3 +479,6 @@ register_marketplace(app, database, ROOT)
 
 from app.design import register as register_design
 register_design(app, database, MEDIA, one)
+
+from app.geometry import register as register_geometry
+register_geometry(app, database, one)

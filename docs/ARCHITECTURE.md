@@ -1,0 +1,2 @@
+# Architecture milestone
+Depth Anything V3 (WaveSpeed) generates a relative grayscale map from the original photograph; it is an advisory reference and never treated as a metric scan. User-confirmed rectangular architecture supports door and window openings, fixed columns, stairs represented by obstruction volumes, colors and door clearance. Hidden geometry and full automatic reconstruction remain release blockers. The placement engine is replaceable; its candidates must pass architecture, footprint and budget validators.

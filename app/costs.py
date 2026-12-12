@@ -5,7 +5,7 @@ from datetime import datetime,timezone
 from decimal import Decimal,ROUND_UP
 from fastapi import HTTPException
 
-PRICES={"empty_room":Decimal("0.02"),"depth_map":Decimal("0.005"),"furniture_3d":Decimal("0.10"),"rank":Decimal("0.02")}
+PRICES={"empty_room":Decimal("0.02"),"depth_map":Decimal("0.005"),"metric_depth":Decimal("0.01"),"furniture_3d":Decimal("0.10"),"rank":Decimal("0.02")}
 def rate():
     return Decimal(os.getenv("ARDOKA_DZD_PER_USD","250"))
 def amount(kind):

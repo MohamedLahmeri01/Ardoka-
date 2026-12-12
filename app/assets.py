@@ -36,7 +36,7 @@ def validate_glb(raw):
 
 def persist(client,url,kind,media):
     url=allowed(url)
-    limit=45*1024*1024 if kind=="furniture_3d" else 18*1024*1024
+    limit=45*1024*1024 if kind in {"furniture_3d","metric_exr"} else 18*1024*1024
     content=bytearray()
     with client.stream("GET",url,follow_redirects=False) as response:
         response.raise_for_status()
@@ -46,6 +46,9 @@ def persist(client,url,kind,media):
     raw=bytes(content)
     if kind=="furniture_3d":
         validate_glb(raw);ext=".glb"
+    elif kind=="metric_exr":
+        if len(raw)<16 or raw[:4]!=b"\x76\x2f\x31\x01":raise ValueError("Invalid OpenEXR header")
+        ext=".exr"
     else:
         with Image.open(io.BytesIO(raw)) as im:
             if im.width*im.height>36_000_000:raise ValueError("Generated image too large")

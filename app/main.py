@@ -385,12 +385,21 @@ def complete_job(client, job, data):
         raise ValueError("Provider returned no HTTPS output asset")
     update_job(job["id"], output_url=output)
     local = persist(client, output, job["kind"], MEDIA)
+    metric = None
+    if job["kind"]=="metric_depth":
+        if len(outputs)<2:raise ValueError("Metric EXR missing")
+        exr=outputs[1]
+        if isinstance(exr,dict):exr=exr.get("url")
+        if not isinstance(exr,str):raise ValueError("Metric EXR URL missing")
+        metric=persist(client,exr,"metric_exr",MEDIA)
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         if job["kind"] == "empty_room":
             db.execute("UPDATE projects SET empty_image_path=?,updated_at=? WHERE id=?", (local,utcnow(),job["project_id"]))
         elif job["kind"] == "depth_map":
             db.execute("UPDATE projects SET depth_image_path=?,updated_at=? WHERE id=?", (local,utcnow(),job["project_id"]))
+        elif job["kind"] == "metric_depth":
+            db.execute("UPDATE projects SET depth_image_path=?,metric_depth_path=?,updated_at=? WHERE id=?",(local,metric,utcnow(),job["project_id"]))
         else:
             db.execute("UPDATE products SET model_path=?,status='generated_unverified' WHERE id=?", (local,job["product_id"]))
         db.execute("UPDATE jobs SET status='completed',error=NULL,updated_at=? WHERE id=?",(utcnow(),job["id"]))
@@ -434,10 +443,10 @@ def process_job(job_id: str):
     try:
         job = one("jobs", job_id)
         key = ws_key()
-        if job["kind"] in {"empty_room","depth_map"}:
+        if job["kind"] in {"empty_room","depth_map","metric_depth"}:
             project = one("projects", job["project_id"])
             file_path = media_file(project["image_path"])
-            model = EDIT_MODEL if job["kind"]=="empty_room" else "wavespeed-ai/depth-anything-v3/image"
+            model = {"empty_room":EDIT_MODEL,"depth_map":"wavespeed-ai/depth-anything-v3/image","metric_depth":"wavespeed-ai/depth-pro-2/image"}[job["kind"]]
         else:
             product = one("products", job["product_id"])
             file_path = media_file(product["image_path"])
@@ -447,8 +456,9 @@ def process_job(job_id: str):
             upload_url = wavespeed_upload(client, file_path, key)
             if job["kind"] == "empty_room":
                 payload = {"prompt": "Remove ALL movable furniture, rugs, lighting accessories and decorations. Keep the EXACT original camera position and preserve walls, windows, doors, stairs, floors, ceilings, architecture and structural dimensions. A completely empty, clean room. Do not add new architecture.", "images": [upload_url], "output_format": "png"}
-            elif job["kind"]=="depth_map":
+            elif job["kind"] in {"depth_map","metric_depth"}:
                 payload = {"image": upload_url,"colormap":"grayscale","output_format":"png"}
+                if job["kind"]=="metric_depth":payload["metric_depth"]=True
             else:
                 payload = {"image": upload_url, "resolution": "512", "texture_size": 1024,
                            "target_face_count": 50000, "remove_background": True}
@@ -483,7 +493,7 @@ def process_job(job_id: str):
 
 class JobStart(BaseModel):
     force: bool = False
-    kind: Literal["empty_room", "furniture_3d", "depth_map"]
+    kind: Literal["empty_room", "furniture_3d", "depth_map", "metric_depth"]
     project_id: str | None = None
     product_id: str | None = None
 
@@ -491,7 +501,7 @@ class JobStart(BaseModel):
 @app.post("/api/jobs", status_code=202)
 def start_job(payload: JobStart):
     ws_key()
-    if payload.kind in {"empty_room","depth_map"}:
+    if payload.kind in {"empty_room","depth_map","metric_depth"}:
         if not payload.project_id:
             raise HTTPException(422, "project_id required")
         one("projects", payload.project_id)
@@ -500,12 +510,12 @@ def start_job(payload: JobStart):
             raise HTTPException(422, "product_id required")
         one("products", payload.product_id)
     item_id = uuid.uuid4().hex
-    target_kind = "project_id" if payload.kind in {"empty_room","depth_map"} else "product_id"
-    target_id = payload.project_id if payload.kind in {"empty_room","depth_map"} else payload.product_id
+    target_kind = "project_id" if payload.kind in {"empty_room","depth_map","metric_depth"} else "product_id"
+    target_id = payload.project_id if payload.kind in {"empty_room","depth_map","metric_depth"} else payload.product_id
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
-        target_table = "projects" if payload.kind in {"empty_room","depth_map"} else "products"
-        asset_column = {"empty_room":"empty_image_path","depth_map":"depth_image_path","furniture_3d":"model_path"}[payload.kind]
+        target_table = "projects" if payload.kind in {"empty_room","depth_map","metric_depth"} else "products"
+        asset_column = {"empty_room":"empty_image_path","depth_map":"depth_image_path","metric_depth":"metric_depth_path","furniture_3d":"model_path"}[payload.kind]
         existing_asset = db.execute(f"SELECT {asset_column} FROM {target_table} WHERE id=?", (target_id,)).fetchone()
         if existing_asset and existing_asset[0] and not payload.force:
             raise HTTPException(409, "Asset already exists. Reuse it or explicitly request regeneration.")
@@ -566,3 +576,6 @@ with database() as db:
 
 from app.vision import register as register_vision
 register_vision(app,database,MEDIA,one)
+
+from app.reconstruction import register as register_reconstruction
+register_reconstruction(app,database,MEDIA,one)

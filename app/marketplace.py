@@ -148,6 +148,7 @@ def register(app, database, root):
 
     @app.post("/api/market/orders",status_code=201)
     def purchase(payload: Buy):
+        if payload.request_id.startswith("deal:"): fail(422,"Reserved request ID prefix")
         with database() as db:
             db.execute("BEGIN IMMEDIATE")
             existing=row(db,"SELECT * FROM market_orders WHERE request_id=?",(payload.request_id,))

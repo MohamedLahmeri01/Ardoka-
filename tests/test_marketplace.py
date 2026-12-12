@@ -81,3 +81,25 @@ def test_marketplace_assets(tmp_path,monkeypatch):
     c=get_client(tmp_path,monkeypatch)
     assert c.get('/marketplace').status_code==200
     assert c.get('/marketplace.js').status_code==200
+
+
+def test_scene_quote_and_atomic_checkout(tmp_path,monkeypatch):
+    c,pid=setup(tmp_path,monkeypatch,stock=3)
+    room=c.post('/api/projects',json={'name':'Shopping room','image_path':new_image(c)}).json()
+    rid=room['id']
+    items=[{'id':'chair1','product_id':pid,'x':-1,'z':0},{'id':'chair2','product_id':pid,'x':1,'z':0}]
+    assert c.put('/api/projects/'+rid+'/scene',json={'items':items}).status_code==200
+    url='/api/market/projects/'+rid
+    quote=c.get(url+'/quote').json()
+    assert quote['orderable'] and quote['total_minor']==2000000
+    assert quote['items'][0]['quantity']==2
+    payload={'buyer':'buyer','request_id':'scene-order-1','expected_total_minor':2000000}
+    assert c.post(url+'/checkout',json={**payload,'expected_total_minor':1}).status_code==409
+    assert stock(c)==3
+    r=c.post(url+'/checkout',json=payload)
+    assert r.status_code==201,r.text
+    assert stock(c)==1
+    assert c.post(url+'/checkout',json=payload).json()['orders'][0]['id']==r.json()['orders'][0]['id']
+    assert stock(c)==1
+    assert c.post(url+'/checkout',json={**payload,'request_id':'scene-order-2'}).status_code==409
+    assert stock(c)==1

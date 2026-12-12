@@ -55,6 +55,11 @@ class Join(BaseModel):
     quantity: int = Field(ge=1, le=1000)
     request_id: str = Field(min_length=8, max_length=100)
 
+class SceneCheckout(BaseModel):
+    buyer: str = Field(min_length=1, max_length=100)
+    request_id: str = Field(min_length=8, max_length=100)
+    expected_total_minor: int = Field(ge=0)
+
 class Action(BaseModel):
     action: str
 
@@ -82,6 +87,10 @@ def register(app, database, root):
           quantity INTEGER NOT NULL CHECK(quantity>0), unit_price_minor INTEGER NOT NULL,
           status TEXT NOT NULL, deal_id TEXT REFERENCES market_deals(id),
           request_id TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS market_checkouts (
+          request_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+          buyer TEXT NOT NULL, total_minor INTEGER NOT NULL, order_ids_json TEXT NOT NULL
         );
         """)
     def row(db, sql, params=()):
@@ -148,7 +157,7 @@ def register(app, database, root):
 
     @app.post("/api/market/orders",status_code=201)
     def purchase(payload: Buy):
-        if payload.request_id.startswith("deal:"): fail(422,"Reserved request ID prefix")
+        if payload.request_id.startswith(("deal:", "scene:")): fail(422,"Reserved request ID prefix")
         with database() as db:
             db.execute("BEGIN IMMEDIATE")
             existing=row(db,"SELECT * FROM market_orders WHERE request_id=?",(payload.request_id,))
@@ -255,3 +264,45 @@ def register(app, database, root):
                     db.execute("UPDATE market_pledges SET status='converted' WHERE id=?",(h["id"],))
             db.execute("UPDATE market_deals SET status=?,final_price_minor=? WHERE id=?",("settled" if price is not None else ("cancelled" if payload.action=="cancel" else "failed"),price,did))
             return campaign(db,did)
+
+
+    def scene_quote(db,project_id):
+        room=row(db,"SELECT id,name,scene_json FROM projects WHERE id=?",(project_id,))
+        if not room: fail(404,"Project not found")
+        counts={}
+        for item in json.loads(room["scene_json"]):
+            pid=item["product_id"]
+            counts[pid]=counts.get(pid,0)+1
+        lines=[]
+        for pid,qty in sorted(counts.items()):
+            p=product(db,pid)
+            price=minor(p["price_dzd"])
+            lines.append({"product_id":pid,"name":p["name"],"seller":p["seller"],"quantity":qty,"available":p["available"] or 0,"listed":bool(p["listed"]),"unit_price_minor":price,"total_minor":price*qty,"orderable":bool(p["listed"] and price>0 and (p["available"] or 0)>=qty)})
+        return {"project_id":project_id,"project_name":room["name"],"items":lines,"total_minor":sum(x["total_minor"] for x in lines),"orderable":bool(lines) and all(x["orderable"] for x in lines)}
+
+    @app.get("/api/market/projects/{project_id}/quote")
+    def quote_project(project_id: str):
+        with database() as db:
+            db.execute("BEGIN")
+            return scene_quote(db,project_id)
+
+    @app.post("/api/market/projects/{project_id}/checkout",status_code=201)
+    def checkout_project(project_id: str,payload: SceneCheckout):
+        with database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            prior=row(db,"SELECT * FROM market_checkouts WHERE request_id=?",(payload.request_id,))
+            if prior:
+                if (prior["project_id"],prior["buyer"],prior["total_minor"])!=(project_id,payload.buyer,payload.expected_total_minor):
+                    fail(409,"Request ID already used")
+                return {"project_id":project_id,"total_minor":prior["total_minor"],"orders":[order_dict(row(db,"SELECT * FROM market_orders WHERE id=?",(oid,))) for oid in json.loads(prior["order_ids_json"])]}
+            q=scene_quote(db,project_id)
+            if not q["orderable"]: fail(409,"One or more scene products are unavailable or the scene is empty")
+            if q["total_minor"]!=payload.expected_total_minor: fail(409,"Quote changed. Refresh before ordering")
+            ids=[]
+            for line in q["items"]:
+                reserve(db,line["product_id"],line["quantity"])
+                oid=uuid4().hex
+                db.execute("INSERT INTO market_orders VALUES(?,?,?,?,?,?,?,?,?,?,?)",(oid,line["product_id"],payload.buyer,line["seller"],line["name"],line["quantity"],line["unit_price_minor"],"confirmed",None,"scene:"+uuid4().hex,now().isoformat()))
+                ids.append(oid)
+            db.execute("INSERT INTO market_checkouts VALUES(?,?,?,?,?)",(payload.request_id,project_id,payload.buyer,q["total_minor"],json.dumps(ids)))
+            return {"project_id":project_id,"total_minor":q["total_minor"],"orders":[order_dict(row(db,"SELECT * FROM market_orders WHERE id=?",(oid,))) for oid in ids]}

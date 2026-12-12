@@ -24,4 +24,29 @@ function switchMode(m){mode=m;$('seller-panel').hidden=m!=='seller';$('client-pa
 $('client-mode').onclick=()=>switchMode('client');$('seller-mode').onclick=()=>switchMode('seller');$('refresh-client').onclick=()=>run($('refresh-client'),refresh);$('refresh-seller').onclick=()=>run($('refresh-seller'),refresh);
 $('listing-form').onsubmit=e=>{e.preventDefault();const f=e.currentTarget;run(f.querySelector('button'),async()=>{const d=new FormData(f);const img=new FormData();img.append('file',d.get('file'));const seller=alias('shop');const up=await api('/api/uploads','POST',img);const p=await api('/api/products','POST',{name:d.get('name'),seller,description:d.get('description'),style:d.get('style'),price_dzd:Number(d.get('price_dzd')),width:Number(d.get('width')),depth:Number(d.get('depth')),height:Number(d.get('height')),image_path:up.path});try{await api('/api/market/products/'+p.id+'/stock','PUT',{quantity:Number(d.get('quantity')),category:d.get('category'),sku:d.get('sku'),listed:true})}catch(err){throw Error('Product created but not listed. Edit its stock from inventory. '+err.message)}f.reset();message('Product listed and available in the 3D catalog.');await refresh()})};
 $('deal-form').onsubmit=e=>{e.preventDefault();const f=e.currentTarget;run(f.querySelector('button'),async()=>{const d=new FormData(f);const tiers=String(d.get('tiers')).trim().split(/\r?\n/).map(line=>{const a=line.split(':');if(a.length!==2||!a[0].trim()||!a[1].trim())throw Error('Use quantity: price on each line');return {quantity:Number(a[0]),unit_price_minor:Math.round(Number(a[1])*100)}});await api('/api/market/deals','POST',{product_id:d.get('product_id'),deadline:new Date(d.get('deadline')).toISOString(),tiers});message('Group purchase published.');await refresh()})};
+async function loadRooms(){
+ const rooms=await api('/api/projects');const select=$('shop-room');const current=select.value;select.replaceChildren();
+ rooms.forEach(r=>{const opt=make('option',r.name);opt.value=r.id;select.append(opt)});
+ if([...select.options].some(o=>o.value===current))select.value=current;
+ $('quote-room').disabled=rooms.length===0;
+}
+$('quote-room').onclick=()=>run($('quote-room'),async()=>{
+ const id=$('shop-room').value;
+ if(!id)throw Error('Create and save a furnished room in the 3D studio first.');
+ const q=await api('/api/market/projects/'+id+'/quote');
+ const panel=$('scene-quote');panel.replaceChildren(make('h3',q.project_name));
+ for(const item of q.items)panel.append(make('p',item.quantity+' × '+item.name+' — '+money(item.total_minor)+(item.orderable?'':' (not available)')));
+ panel.append(make('p','Total: '+money(q.total_minor),'price'));
+ if(q.orderable)panel.append(action('Order all furniture',async()=>{
+  if(!confirm('Create test orders totaling '+money(q.total_minor)+'? No payment is collected.'))return;
+  const r=await api('/api/market/projects/'+id+'/checkout','POST',{buyer:alias('buyer'),request_id:requestId(),expected_total_minor:q.total_minor});
+  panel.replaceChildren(make('p',r.orders.length+' order lines created.'));
+  message('Room furniture ordered successfully.');await refresh();
+ },true));
+ else panel.append(make('p','Some furniture is unavailable, unlisted, or the room is empty.','meta'));
+});
+$('shop-room').onchange=()=>$('scene-quote').replaceChildren();
+const oldClient=client;
+// Refresh saved room choices when entering the client marketplace.
+client=async()=>{await oldClient();await loadRooms()};
 switchMode('client');

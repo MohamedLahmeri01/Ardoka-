@@ -579,3 +579,6 @@ register_vision(app,database,MEDIA,one)
 
 from app.reconstruction import register as register_reconstruction
 register_reconstruction(app,database,MEDIA,one)
+
+from app.optimizer import register as register_optimizer
+register_optimizer(app,database,one)

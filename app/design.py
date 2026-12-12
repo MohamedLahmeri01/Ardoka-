@@ -39,7 +39,7 @@ def kind(p):
         if tokens.intersection(aliases): return k
     return str(p.get("category") or "unknown").casefold()
 def score(p, prompt, style=""):
-    desc=words(p["name"]+" "+p["style"]+" "+p["description"]+" "+str(p.get("category","")))
+    desc=words(p["name"]+" "+p["style"]+" "+p["description"]+" "+str(p.get("category",""))+" "+str(p.get("visual_json","")))
     return 4*len(words(prompt)&desc)+3*len(words(style)&words(p["style"]))+int(bool(p["model_path"]))
 def axes(a):
     c,s=math.cos(a),math.sin(a)
@@ -162,7 +162,7 @@ def register(app,database,media,one):
             key=os.getenv("WAVESPEED_API_KEY","").strip()
             if not key: raise HTTPException(503,"Set WAVESPEED_API_KEY or choose local preview mode")
             model=os.getenv("WAVESPEED_DESIGN_MODEL",MODEL_DEFAULT)
-            context={"prompt":room["prompt"],"room_m":[room["width"],room["depth"],room["height"]],"budget_minor":budget,"currency":"DZD (100 minor units = 1 DZD)","catalog":[{"id":p["id"],"name":p["name"],"category":kind(p),"style":p["style"],"description":p["description"][:200],"price_minor":minor(p["price_dzd"]),"size_m":[p["width"],p["depth"],p["height"]]} for p in shortlist]}
+            context={"prompt":room["prompt"],"room_m":[room["width"],room["depth"],room["height"]],"budget_minor":budget,"currency":"DZD (100 minor units = 1 DZD)","catalog":[{"id":p["id"],"name":p["name"],"category":kind(p),"style":p["style"],"description":p["description"][:200],"visual_tags":json.loads(p.get("visual_json") or "{}"),"price_minor":minor(p["price_dzd"]),"size_m":[p["width"],p["depth"],p["height"]]} for p in shortlist]}
             image=image_data(room)
             digest=hashlib.sha256(json.dumps([model,context,image],sort_keys=True,ensure_ascii=False).encode()).hexdigest()
             # Prevent simultaneous identical paid requests within this single-process pilot.

@@ -198,3 +198,15 @@ async function projectJobs(){
  }
 }
 button('refresh-jobs',async()=>{try{await projectJobs();const p=await api('/projects/'+state.current.id);if(p.id===state.current.id){state.current.empty_image_path=p.empty_image_path;state.current.depth_image_path=p.depth_image_path;setEmptyPreview();renderDepth()}}catch(e){notify(e.message,true)}});
+
+button('propose-arch',async()=>{
+ const b=$('propose-arch');if(!state.current||b.disabled||!confirm('Analyze the original room image using WaveSpeed? The result is an estimate and may consume credits.'))return;
+ const pid=state.current.id;b.disabled=true;
+ try{
+  const p=await json('/projects/'+pid+'/architecture/proposal',{});
+  if(state.current?.id!==pid)return;
+  if(!confirm('Load this unverified proposal into the architecture form? Existing saved geometry is not changed until you save.'))return;
+  const saved=state.current.architecture;state.current.architecture=p.architecture;loadArchitecture();state.current.architecture=saved;
+  $('arch-proposal-note').textContent=p.notice+(p.cached?' Cached result.':'');notify('Review the proposed features and save only after correction.');
+ }catch(e){notify(e.message,true)}finally{b.disabled=false}
+});

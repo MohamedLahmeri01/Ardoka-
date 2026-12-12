@@ -530,3 +530,6 @@ register_costs(app, database)
 # Single-process local pilot: recover interrupted records without submitting a new billed task.
 with database() as db:
     db.execute("UPDATE jobs SET status='needs_recheck',error='Server restarted; recheck existing prediction or inspect provider history.' WHERE status IN ('queued','uploading','submitting','running')")
+
+from app.vision import register as register_vision
+register_vision(app,database,MEDIA,one)

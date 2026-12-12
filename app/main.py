@@ -443,3 +443,8 @@ def app_js():
 @app.get("/styles.css")
 def styles():
     return FileResponse(ROOT / "app" / "static" / "styles.css", media_type="text/css")
+
+
+# Marketplace is a separate local pilot module.
+from app.marketplace import register as register_marketplace
+register_marketplace(app, database, ROOT)

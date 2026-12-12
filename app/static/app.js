@@ -10,12 +10,12 @@ async function api(path,opts={}){let response;try{response=await fetch('/api'+pa
 async function json(path,body,method='POST'){return api(path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})}
 async function upload(file){if(!file)throw new Error('Choose an image file first');const form=new FormData();form.append('file',file);return (await api('/uploads',{method:'POST',body:form})).path}
 function setRole(role){state.role=role;$('role-gate').classList.add('hidden');$('client').classList.toggle('hidden',role!=='client');$('seller').classList.toggle('hidden',role!=='seller');if(role==='client')refreshProjects();if(role==='seller')renderSeller()}
-button('choose-client',()=>setRole('client'));button('choose-seller',()=>setRole('seller'));button('role-switch',()=>{state.role=null;$('client').classList.add('hidden');$('seller').classList.add('hidden');$('role-gate').classList.remove('hidden')});
+button('choose-client',()=>setRole('client'));button('choose-seller',()=>{location.href='/marketplace?role=seller'});button('role-switch',()=>{state.role=null;$('client').classList.add('hidden');$('seller').classList.add('hidden');$('role-gate').classList.remove('hidden')});
 button('new-project-toggle',()=>{$('new-project-form').classList.toggle('hidden')});
 
 async function refreshProducts(){state.products=await api('/products');renderSeller();renderCatalog()}
 async function refreshProjects(){state.projects=await api('/projects');$('project-count').textContent=state.projects.length;$('project-list').innerHTML=state.projects.map(p=>`<button class="project-row ${p.id===state.current?.id?'active':''}" data-project="${p.id}"><img src="${safe(p.image_path)}" alt="Room"><span><strong>${safe(p.name)}</strong><small>${p.width}m × ${p.depth}m · ${p.scene.length} items</small></span></button>`).join('')||'<p class="hint">No rooms yet. Upload your first room photo.</p>';document.querySelectorAll('[data-project]').forEach(el=>el.addEventListener('click',()=>openProject(el.dataset.project)))}
-button('create-room',async()=>{const b=$('create-room');b.disabled=true;try{const path=await upload($('room-file').files[0]);const p=await json('/projects',{name:$('room-name').value.trim(),prompt:$('room-prompt').value.trim(),image_path:path,width:Number($('room-width').value),depth:Number($('room-depth').value),height:Number($('room-height').value)});notify('Room created.');await refreshProjects();await openProject(p.id);if(state.current?.id===p.id){if($('auto-empty').checked&&confirm('Generate a paid WaveSpeed empty-room reference?'))await startJob('empty_room',p.id,null,$('empty-room'));if($('auto-design').checked)await generateDesign()}}catch(e){notify(e.message,true)}finally{b.disabled=false}});
+button('create-room',async()=>{const b=$('create-room');b.disabled=true;try{const initial=$('initial-budget').value.trim();if(initial&&(!Number.isSafeInteger(Number(initial))||Number(initial)<1||Number(initial)>100000000))throw Error('Enter a valid whole DZD budget.');const path=await upload($('room-file').files[0]);const p=await json('/projects',{name:$('room-name').value.trim(),prompt:$('room-prompt').value.trim(),image_path:path,width:Number($('room-width').value),depth:Number($('room-depth').value),height:Number($('room-height').value)});notify('Room created.');await refreshProjects();await openProject(p.id);if(state.current?.id===p.id){$('design-budget').value=$('initial-budget').value;$('design-engine').value=$('initial-engine').value;$('design-previews').checked=$('initial-previews').checked;if($('auto-empty').checked&&confirm('Generate a paid WaveSpeed empty-room reference?'))await startJob('empty_room',p.id,null,$('empty-room'));if($('auto-design').checked)await generateDesign()}}catch(e){notify(e.message,true)}finally{b.disabled=false}});
 button('create-product',async()=>{const b=$('create-product');b.disabled=true;try{const path=await upload($('product-file').files[0]);await json('/products',{image_path:path,name:$('product-name').value.trim(),seller:$('seller-name').value.trim(),description:$('product-description').value.trim(),style:$('product-style').value.trim(),price_dzd:Number($('product-price').value),width:Number($('product-width').value),depth:Number($('product-depth').value),height:Number($('product-height').value)});notify('Product added to your local SQLite catalog.');$('product-file').value='';$('product-name').value='';await refreshProducts()}catch(e){notify(e.message,true)}finally{b.disabled=false}});
 function renderSeller(){const container=$('seller-products');if(!container)return;$('seller-count').textContent=state.products.length;container.innerHTML=state.products.map(p=>`<article class="product-card"><img src="${safe(p.image_path)}" alt="${safe(p.name)}"><h3>${safe(p.name)}</h3><p>${safe(p.seller)} · ${p.width}×${p.depth}×${p.height} m</p><div class="price">${money(p.price_dzd)}</div><p>3D asset: ${safe(p.status)}</p><button class="btn ${p.model_path?'btn-outline':'btn-dark'}" data-generate="${p.id}">${p.model_path?'Regenerate 3D model':'Generate 3D with WaveSpeed'}</button></article>`).join('')||'<p class="muted">No products yet. Add your first piece of furniture.</p>';document.querySelectorAll('[data-generate]').forEach(el=>el.addEventListener('click',()=>startJob('furniture_3d',null,el.dataset.generate,el)))}
 function renderCatalog(){const list=$('recommendation-list');if(!list)return;$('catalog-count').textContent=state.products.length;list.innerHTML=state.products.map(p=>`<div class="catalog-item"><img src="${safe(p.image_path)}" alt=""><div class="grow"><strong>${safe(p.name)}</strong><small>${money(p.price_dzd)} · ${safe(p.model_path?'GLB':'preview')}</small></div><button class="btn btn-outline" data-add="${p.id}">+ Add</button></div>`).join('')||'<p class="hint">Add products in Seller Studio, then return here.</p>';document.querySelectorAll('[data-add]').forEach(el=>el.addEventListener('click',()=>addFurniture(el.dataset.add)))}
@@ -39,7 +39,7 @@ function cleanObjects(){state.transform.detach();state.selected=null;for(const e
 function placeholder(p){const geo=new THREE.BoxGeometry(p.width,p.height,p.depth);const mat=new THREE.MeshStandardMaterial({color:0x829f8f,roughness:.85});const box=new THREE.Mesh(geo,mat);box.position.y=p.height/2;box.castShadow=true;box.receiveShadow=true;return box}
 async function buildInstance(item,token){const p=state.products.find(x=>x.id===item.product_id);if(!p)return;const group=new THREE.Group();group.userData.itemId=item.id;group.position.set(item.x,0,item.z);group.rotation.y=item.rotation;group.add(placeholder(p));state.itemsGroup.add(group);state.objects.set(item.id,group);if(p.model_path&&p.model_path.startsWith('https://')){try{const result=await gltf.loadAsync(p.model_path);if(token!==state.renderToken||!state.objects.has(item.id))return;const model=result.scene;const box=new THREE.Box3().setFromObject(model);const size=box.getSize(new THREE.Vector3());if(Math.min(size.x,size.y,size.z)<.0001)throw new Error('Bad model size');const f=Math.min(p.width/size.x,p.height/size.y,p.depth/size.z);model.scale.multiplyScalar(f);model.updateMatrixWorld(true);const scaledBox=new THREE.Box3().setFromObject(model);const center=scaledBox.getCenter(new THREE.Vector3());model.position.x-=center.x;model.position.z-=center.z;model.position.y-=scaledBox.min.y;group.clear();group.add(model);model.traverse(o=>{if(o.isMesh){o.castShadow=true;o.receiveShadow=true}})}catch(e){console.warn('3D model failed to load; retaining labeled size placeholder.',e)}}}
 async function rebuildFurniture(){if(!state.scene)return;cleanObjects();state.renderToken++;const token=state.renderToken;await Promise.all(state.items.map(item=>buildInstance(item,token)));renderPlaced()}
-function selectItem(id){if(state.selected!==id)clearReplacements();state.selected=id;const group=state.objects.get(id);if(group)state.transform.attach(group);renderPlaced();document.querySelectorAll('.tool').forEach(x=>x.classList.remove('selected'));$('move-mode').classList.add('selected');state.transform.setMode('translate');state.transform.showX=true;state.transform.showZ=true;state.transform.showY=false}
+function selectItem(id){const changed=state.selected!==id;if(changed)clearReplacements();state.selected=id;const group=state.objects.get(id);if(group)state.transform.attach(group);renderPlaced();document.querySelectorAll('.tool').forEach(x=>x.classList.remove('selected'));$('move-mode').classList.add('selected');state.transform.setMode('translate');state.transform.showX=true;state.transform.showZ=true;state.transform.showY=false;if(changed)queueMicrotask(findReplacements)}
 function addFurniture(id){if(!state.current){notify('Create or open a room first',true);return}const p=state.products.find(x=>x.id===id);if(!p)return;const w=state.current.width,d=state.current.depth;let position=null;for(let z=-d/2+p.depth/2+.1;z<=d/2-p.depth/2-.1;z+=.45){for(let x=-w/2+p.width/2+.1;x<=w/2-p.width/2-.1;x+=.45){if(state.items.every(item=>{const a=state.products.find(v=>v.id===item.product_id);return !a||Math.abs(item.x-x)>(a.width+p.width)/2+.15||Math.abs(item.z-z)>(a.depth+p.depth)/2+.15})){position={x,z};break}}if(position)break}if(!position){notify('No free space found. Adjust room dimensions or remove an item.',true);return}const item={id:crypto.randomUUID(),product_id:id,x:Number(position.x.toFixed(3)),z:Number(position.z.toFixed(3)),rotation:0};state.items.push(item);buildInstance(item,state.renderToken).then(()=>selectItem(item.id));renderPlaced();notify('Item added. Move it with the gizmo, then save the design.')}
 function renderPlaced(){const total=state.items.reduce((sum,x)=>sum+Number(state.products.find(p=>p.id===x.product_id)?.price_dzd||0),0);$('design-total').textContent=money(total);$('replacement-find').disabled=!state.selected;const id=state.selected;const item=state.items.find(x=>x.id===id);const p=state.products.find(x=>x.id===item?.product_id);$('placed-list').innerHTML=state.items.map(x=>{const prod=state.products.find(p=>p.id===x.product_id);return `<div class="placed-entry"><span>${safe(prod?.name||'Unknown product')}</span><button data-select="${safe(x.id)}">Select</button></div>`}).join('')||'<p class="hint">No furniture placed yet.</p>';document.querySelectorAll('[data-select]').forEach(el=>el.addEventListener('click',()=>selectItem(el.dataset.select)));$('selected-details').innerHTML=p?`<div class="selection-meta"><strong>${safe(p.name)}</strong><br>Real product size: ${p.width}×${p.depth}×${p.height} m<br>Position: ${item.x.toFixed(2)}, ${item.z.toFixed(2)} m<br><label>Rotation (degrees)<input id="selected-rotation" type="range" min="-180" max="180" value="${Math.round(item.rotation*180/Math.PI)}"></label>${p.model_path?'Generated GLB (unverified)':'Preview block — generate a 3D model in Seller Studio'}</div>`:'Select a piece of furniture to edit its position.';if(item&&p)$('selected-rotation').addEventListener('input',(e)=>{item.rotation=Number(e.target.value)*Math.PI/180;const entry=state.objects.get(item.id);if(entry)entry.rotation.y=item.rotation})}
 button('orbit-mode',()=>{state.transform.detach();state.selected=null;clearReplacements();renderPlaced();setTool('orbit-mode')});
@@ -55,7 +55,8 @@ function designSettings(){
  if(budget!==null&&(!Number.isSafeInteger(budget)||budget<1||budget>100000000))throw Error('Enter a whole DZD budget between 1 and 100,000,000.');
  return {budget_dzd:budget,use_ai:$('design-engine').value==='ai',allow_previews:$('design-previews').checked};
 }
-function clearReplacements(){$('replacement-options').replaceChildren()}
+let replacementSequence=0;
+function clearReplacements(){replacementSequence++;$('replacement-options').replaceChildren()}
 function sceneFingerprint(){return JSON.stringify(state.items)}
 async function generateDesign(){
  if(!state.current){notify('Create a room first.',true);return}
@@ -82,16 +83,18 @@ async function generateDesign(){
  finally{btn.disabled=false}
 }
 button('design-plan',generateDesign);
-button('replacement-find',async()=>{
+async function findReplacements(){
  const btn=$('replacement-find'),id=state.selected,project=state.current?.id;
- if(!id||!project||btn.disabled)return;
+ if(!id||!project)return;
+ const sequence=++replacementSequence;
  btn.disabled=true;
+ $('replacement-options').textContent='Searching for compatible alternatives…';
  const snapshot=sceneFingerprint();
  try{
   const settings=designSettings();
   const request={...settings,use_ai:false,items:state.items,item_id:id,cheaper_only:$('cheaper-only').checked};
   const result=await json('/projects/'+project+'/design/replacements',request);
-  if(state.current?.id!==project||state.selected!==id||sceneFingerprint()!==snapshot)return;
+  if(sequence!==replacementSequence||state.current?.id!==project||state.selected!==id||sceneFingerprint()!==snapshot){if(sequence===replacementSequence)$('replacement-options').textContent='Layout changed. Find replacements again.';return}
   const panel=$('replacement-options');panel.replaceChildren();
   if(!result.options.length){panel.textContent='No same-category alternative fits this position, stock and budget.';return}
   for(const opt of result.options){
@@ -104,18 +107,20 @@ button('replacement-find',async()=>{
    if(opt.potential_group_price_minor!==null){const group=document.createElement('small');group.textContent='Potential group price '+money(opt.potential_group_price_minor/100)+' (conditional)';info.append(group)}
    const choose=document.createElement('button');choose.className='btn btn-outline';choose.textContent='Replace';
    choose.onclick=async()=>{
-    if(state.current?.id!==project||state.selected!==id||sceneFingerprint()!==snapshot){clearReplacements();notify('Layout changed. Find replacements again.',true);return}
+    if(sequence!==replacementSequence||state.current?.id!==project||state.selected!==id||sceneFingerprint()!==snapshot){clearReplacements();notify('Layout changed. Find replacements again.',true);return}
     choose.disabled=true;
     try{
      const check=await json('/projects/'+project+'/design/replacements',request);
      const verified=check.options.find(x=>x.product_id===opt.product_id);
-     if(!verified||state.current?.id!==project||sceneFingerprint()!==snapshot||state.selected!==id){clearReplacements();notify('Availability or layout changed; find alternatives again.',true);return}
+     if(!verified||sequence!==replacementSequence||state.current?.id!==project||sceneFingerprint()!==snapshot||state.selected!==id){clearReplacements();notify('Availability or layout changed; find alternatives again.',true);return}
      state.items=state.items.map(x=>x.id===id?verified.item:x);clearReplacements();await rebuildFurniture();selectItem(id);
      notify('Furniture replaced. The rest of the room is unchanged. Save to keep it.');
     }catch(e){notify(e.message,true)}finally{choose.disabled=false}
    };
    row.append(image,info,choose);panel.append(row);
   }
- }catch(e){notify(e.message,true)}
- finally{btn.disabled=!state.selected}
-});
+ }catch(e){if(sequence===replacementSequence){$('replacement-options').textContent=e.message;notify(e.message,true)}}
+ finally{if(sequence===replacementSequence)btn.disabled=!state.selected}
+}
+button('replacement-find',findReplacements);
+for(const id of ['cheaper-only','design-budget','design-previews'])$(id).addEventListener('change',()=>{if(state.selected)findReplacements()});

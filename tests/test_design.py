@@ -89,3 +89,14 @@ def test_reuse_existing_paid_asset(tmp_path,monkeypatch):
     r=c.post('/api/jobs',json={'kind':'empty_room','project_id':room['id']})
     assert r.status_code==409
     assert c.get('/api/jobs').json()==[]
+
+
+def test_manual_scene_rejects_overlaps_and_tall_products(tmp_path,monkeypatch):
+    c,p,room=fixture(tmp_path,monkeypatch)
+    chair=p('Chair','Modern',1000)
+    tall=p('Tall lamp','Modern',1000,height=3.5)
+    url='/api/projects/'+room['id']+'/scene'
+    a={'id':'a','product_id':chair['id'],'x':0,'z':0,'rotation':0}
+    assert c.put(url,json={'items':[a,{**a,'id':'b','x':.1}]}).status_code==422
+    assert c.put(url,json={'items':[{**a,'product_id':tall['id']}]}).status_code==422
+    assert c.put(url,json={'items':[a,{**a,'id':'b','x':1.2}]}).status_code==200

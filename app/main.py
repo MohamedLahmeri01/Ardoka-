@@ -258,10 +258,13 @@ def save_scene(project_id: str, payload: SceneSave):
         raise HTTPException(422, "Scene item IDs must be unique")
     with database() as db:
         by_id = {r["id"]: dict(r) for r in db.execute("SELECT * FROM products")}
+    from app.design import overlaps
     for item in payload.items:
         product = by_id.get(item.product_id)
         if not product:
             raise HTTPException(422, f"Unknown product: {item.product_id}")
+        if product["height"] > project["height"]:
+            raise HTTPException(422, f"{product['name']} exceeds room height")
         # Check bounding-box footprint after rotation, conservatively.
         import math
         c, s = abs(math.cos(item.rotation)), abs(math.sin(item.rotation))
@@ -269,6 +272,12 @@ def save_scene(project_id: str, payload: SceneSave):
         half_z = (product["depth"] * c + product["width"] * s) / 2
         if abs(item.x) + half_x > project["width"] / 2 + 1e-6 or abs(item.z) + half_z > project["depth"] / 2 + 1e-6:
             raise HTTPException(422, f"{product['name']} is outside room boundaries")
+    # The editor also validates manually moved furniture; floor-supported items only.
+    placed = [p.model_dump() for p in payload.items]
+    for i, a in enumerate(placed):
+        for b in placed[i+1:]:
+            if overlaps(a, by_id[a["product_id"]], b, by_id[b["product_id"]]):
+                raise HTTPException(422, "Furniture footprints overlap")
     with database() as db:
         db.execute("UPDATE projects SET scene_json=?,updated_at=? WHERE id=?",
                    (json.dumps([p.model_dump() for p in payload.items]), utcnow(), project_id))

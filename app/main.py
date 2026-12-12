@@ -79,6 +79,10 @@ def initialize() -> None:
           scene_json TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS scene_versions (
+          id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), items_json TEXT NOT NULL,
+          created_at TEXT NOT NULL, label TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS jobs (
           id TEXT PRIMARY KEY, kind TEXT NOT NULL, project_id TEXT,
           product_id TEXT, status TEXT NOT NULL, prediction_id TEXT,
@@ -244,51 +248,80 @@ def get_project(project_id: str):
     return one("projects", project_id)
 
 
-@app.put("/api/projects/{project_id}/room")
-def edit_room(project_id: str, info: RoomUpdate):
-    current = one("projects", project_id)
-    from app.geometry import Architecture, validate
-    validate({**current, **info.model_dump()}, Architecture.model_validate(current["architecture"]))
-    with database() as db:
-        db.execute("UPDATE projects SET width=?,depth=?,height=?,updated_at=? WHERE id=?",
-                   (info.width, info.depth, info.height, utcnow(), project_id))
-    return one("projects", project_id)
-
-
-@app.put("/api/projects/{project_id}/scene")
-def save_scene(project_id: str, payload: SceneSave):
-    project = one("projects", project_id)
-    if len({item.id for item in payload.items}) != len(payload.items):
-        raise HTTPException(422, "Scene item IDs must be unique")
-    with database() as db:
-        by_id = {r["id"]: dict(r) for r in db.execute("SELECT * FROM products")}
-    from app.design import overlaps
+def validate_scene(project, placed, by_id):
+    from app.design import overlaps, extent
     from app.geometry import blocked
-    for item in payload.items:
-        product = by_id.get(item.product_id)
+    if len({item["id"] for item in placed}) != len(placed):
+        raise HTTPException(422, "Scene item IDs must be unique")
+    for item in placed:
+        product = by_id.get(item["product_id"])
         if not product:
-            raise HTTPException(422, f"Unknown product: {item.product_id}")
-        if blocked(project,item.model_dump(),product):
+            raise HTTPException(422, "Unknown scene product")
+        if blocked(project,item,product):
             raise HTTPException(422,"Furniture obstructs fixed architecture or door clearance")
         if product["height"] > project["height"]:
             raise HTTPException(422, f"{product['name']} exceeds room height")
-        # Check bounding-box footprint after rotation, conservatively.
-        import math
-        c, s = abs(math.cos(item.rotation)), abs(math.sin(item.rotation))
-        half_x = (product["width"] * c + product["depth"] * s) / 2
-        half_z = (product["depth"] * c + product["width"] * s) / 2
-        if abs(item.x) + half_x > project["width"] / 2 + 1e-6 or abs(item.z) + half_z > project["depth"] / 2 + 1e-6:
+        half_x,half_z=extent(product,item["rotation"])
+        if abs(item["x"]) + half_x > project["width"] / 2 + 1e-6 or abs(item["z"]) + half_z > project["depth"] / 2 + 1e-6:
             raise HTTPException(422, f"{product['name']} is outside room boundaries")
-    # The editor also validates manually moved furniture; floor-supported items only.
-    placed = [p.model_dump() for p in payload.items]
-    for i, a in enumerate(placed):
+    for i,a in enumerate(placed):
         for b in placed[i+1:]:
-            if overlaps(a, by_id[a["product_id"]], b, by_id[b["product_id"]]):
-                raise HTTPException(422, "Furniture footprints overlap")
+            if overlaps(a,by_id[a["product_id"]],b,by_id[b["product_id"]]):
+                raise HTTPException(422,"Furniture footprints overlap")
+
+def project_in_transaction(db,pid):
+    row=db.execute("SELECT * FROM projects WHERE id=?",(pid,)).fetchone()
+    if not row:raise HTTPException(404,"Project not found")
+    p=dict(row)
+    p["architecture"]=json.loads(p.pop("architecture_json","{}"))
+    p["scene"]=json.loads(p.pop("scene_json"))
+    return p
+
+def write_scene(db,project,items):
+    products={r["id"]:dict(r) for r in db.execute("SELECT * FROM products")}
+    validate_scene(project,items,products)
+    if project["scene"]!=items:
+        db.execute("INSERT INTO scene_versions VALUES(?,?,?,?,?)",(uuid.uuid4().hex,project["id"],json.dumps(project["scene"]),utcnow(),"Previous saved layout"))
+        db.execute("DELETE FROM scene_versions WHERE project_id=? AND id NOT IN (SELECT id FROM scene_versions WHERE project_id=? ORDER BY created_at DESC LIMIT 50)",(project["id"],project["id"]))
+    db.execute("UPDATE projects SET scene_json=?,updated_at=? WHERE id=?",(json.dumps(items),utcnow(),project["id"]))
+
+@app.put("/api/projects/{project_id}/room")
+def edit_room(project_id: str, info: RoomUpdate):
+    from app.geometry import Architecture, validate
     with database() as db:
-        db.execute("UPDATE projects SET scene_json=?,updated_at=? WHERE id=?",
-                   (json.dumps([p.model_dump() for p in payload.items]), utcnow(), project_id))
-    return one("projects", project_id)
+        db.execute("BEGIN IMMEDIATE")
+        current=project_in_transaction(db,project_id)
+        changed={**current,**info.model_dump()}
+        validate(changed,Architecture.model_validate(current["architecture"]))
+        products={r["id"]:dict(r) for r in db.execute("SELECT * FROM products")}
+        validate_scene(changed,current["scene"],products)
+        db.execute("UPDATE projects SET width=?,depth=?,height=?,updated_at=? WHERE id=?",(info.width,info.depth,info.height,utcnow(),project_id))
+    return one("projects",project_id)
+
+@app.put("/api/projects/{project_id}/scene")
+def save_scene(project_id: str, payload: SceneSave):
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        current=project_in_transaction(db,project_id)
+        write_scene(db,current,[p.model_dump() for p in payload.items])
+    return one("projects",project_id)
+
+@app.get("/api/projects/{project_id}/versions")
+def scene_versions(project_id:str):
+    one("projects",project_id)
+    with database() as db:
+        return [{"id":r["id"],"created_at":r["created_at"],"label":r["label"],"item_count":len(json.loads(r["items_json"]))} for r in db.execute("SELECT * FROM scene_versions WHERE project_id=? ORDER BY created_at DESC",(project_id,))]
+
+@app.post("/api/projects/{project_id}/versions/{version_id}/restore")
+def restore_scene(project_id:str,version_id:str):
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        room=project_in_transaction(db,project_id)
+        version=db.execute("SELECT * FROM scene_versions WHERE id=? AND project_id=?",(version_id,project_id)).fetchone()
+        if not version:raise HTTPException(404,"Scene version not found")
+        items=SceneSave.model_validate({"items":json.loads(version["items_json"])}).items
+        write_scene(db,room,[p.model_dump() for p in items])
+    return one("projects",project_id)
 
 
 @app.get("/api/projects/{project_id}/recommendations")

@@ -193,7 +193,8 @@ def register(app,database,media,one):
                 cost=minor(p["price_dzd"])
                 if budget is not None and total+cost>budget:
                     skipped.append({"product_id":pid2,"reason":"budget"}); continue
-                item=position(room,p,items,allp)
+                from app.placement import propose_one
+                item=propose_one(room,p,items,allp)
                 if not item:
                     skipped.append({"product_id":pid2,"reason":"no_space"}); continue
                 items.append(item); details.append(detail(db,p)); total+=cost; used.add(kind(p))

@@ -20,7 +20,7 @@ button('create-product',async()=>{const b=$('create-product');b.disabled=true;tr
 function renderSeller(){const container=$('seller-products');if(!container)return;$('seller-count').textContent=state.products.length;container.innerHTML=state.products.map(p=>`<article class="product-card"><img src="${safe(p.image_path)}" alt="${safe(p.name)}"><h3>${safe(p.name)}</h3><p>${safe(p.seller)} · ${p.width}×${p.depth}×${p.height} m</p><div class="price">${money(p.price_dzd)}</div><p>3D asset: ${safe(p.status)}</p><button class="btn ${p.model_path?'btn-outline':'btn-dark'}" data-generate="${p.id}">${p.model_path?'Regenerate 3D model':'Generate 3D with WaveSpeed'}</button></article>`).join('')||'<p class="muted">No products yet. Add your first piece of furniture.</p>';document.querySelectorAll('[data-generate]').forEach(el=>el.addEventListener('click',()=>startJob('furniture_3d',null,el.dataset.generate,el)))}
 function renderCatalog(){const list=$('recommendation-list');if(!list)return;$('catalog-count').textContent=state.products.length;list.innerHTML=state.products.map(p=>`<div class="catalog-item"><img src="${safe(p.image_path)}" alt=""><div class="grow"><strong>${safe(p.name)}</strong><small>${money(p.price_dzd)} · ${safe(p.model_path?'GLB':'preview')}</small></div><button class="btn btn-outline" data-add="${p.id}">+ Add</button></div>`).join('')||'<p class="hint">Add products in Seller Studio, then return here.</p>';document.querySelectorAll('[data-add]').forEach(el=>el.addEventListener('click',()=>addFurniture(el.dataset.add)))}
 
-async function openProject(id){try{state.current=await api('/projects/'+id);state.items=state.current.scene.map(x=>({...x}));state.selected=null;clearReplacements();$('editor-empty').classList.add('hidden');$('editor-active').classList.remove('hidden');$('active-room-name').textContent=state.current.name;$('room-meta').textContent=`${state.current.width} × ${state.current.depth} × ${state.current.height} m`;$('reference-image').src=state.current.image_path;setEmptyPreview();loadArchitecture();renderDepth();resetHistory();await refreshProjects();if(!state.renderer)await initViewer();buildRoom();await rebuildFurniture();renderPlaced()}catch(e){notify(e.message,true)}}
+async function openProject(id){try{state.current=await api('/projects/'+id);state.items=state.current.scene.map(x=>({...x}));state.selected=null;clearReplacements();$('editor-empty').classList.add('hidden');$('editor-active').classList.remove('hidden');$('active-room-name').textContent=state.current.name;$('room-meta').textContent=`${state.current.width} × ${state.current.depth} × ${state.current.height} m`;$('reference-image').src=state.current.image_path;setEmptyPreview();loadArchitecture();renderDepth();$('version-list').replaceChildren();resetHistory();await refreshProjects();if(!state.renderer)await initViewer();buildRoom();await rebuildFurniture();renderPlaced()}catch(e){notify(e.message,true)}}
 function setEmptyPreview(){const p=state.current;const el=$('empty-preview');el.style.backgroundImage=p.empty_image_path?`url("${p.empty_image_path.replaceAll('"','%22')}")`:'';el.textContent=p.empty_image_path?'':'Not generated'}
 button('save-scene',async()=>{if(!state.current)return;try{state.current=await json('/projects/'+state.current.id+'/scene',{items:state.items},'PUT');notify('Design saved to SQLite.');await refreshProjects()}catch(e){notify('Unable to save: '+e.message,true)}});
 button('empty-room',async()=>{if(state.current)await startJob('empty_room',state.current.id,null,$('empty-room'))});
@@ -209,4 +209,20 @@ button('propose-arch',async()=>{
   const saved=state.current.architecture;state.current.architecture=p.architecture;loadArchitecture();state.current.architecture=saved;
   $('arch-proposal-note').textContent=p.notice+(p.cached?' Cached result.':'');notify('Review the proposed features and save only after correction.');
  }catch(e){notify(e.message,true)}finally{b.disabled=false}
+});
+
+button('load-versions',async()=>{
+ if(!state.current)return;
+ const pid=state.current.id;
+ try{
+  const versions=await api('/projects/'+pid+'/versions');if(state.current?.id!==pid)return;
+  const host=$('version-list');host.replaceChildren();
+  if(!versions.length){host.textContent='No previous saved layout.';return}
+  for(const v of versions){
+   const label=document.createElement('p');label.textContent=new Date(v.created_at).toLocaleString()+' · '+v.item_count+' items';
+   const b=document.createElement('button');b.className='btn btn-outline';b.textContent='Restore saved layout';
+   b.onclick=async()=>{if(state.current?.id!==pid||!confirm('Restore this layout? Unsaved changes will be discarded.'))return;b.disabled=true;try{await json('/projects/'+pid+'/versions/'+v.id+'/restore',{});await openProject(pid);notify('Saved layout restored.')}catch(e){notify(e.message,true)}finally{b.disabled=false}};
+   host.append(label,b);
+  }
+ }catch(e){notify(e.message,true)}
 });

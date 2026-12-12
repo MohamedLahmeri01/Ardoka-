@@ -110,6 +110,8 @@ def test_wavespeed_job_without_real_api_calls(tmp_path, monkeypatch):
             calls.append(('GET',url,kwargs))
             return FakeResponse({'data':{'status':'completed','outputs':['https://media.example.net/empty.png']}})
 
+    from app import assets
+    monkeypatch.setattr(assets, 'persist', lambda client,url,kind,media: '/media/verified-empty.png')
     monkeypatch.setattr(mod.httpx, 'Client', FakeClient)
     monkeypatch.setattr(mod.time, 'sleep', lambda _: None)
     jid = 'test-job'
@@ -120,5 +122,5 @@ def test_wavespeed_job_without_real_api_calls(tmp_path, monkeypatch):
     job=client.get('/api/jobs/'+jid).json()
     assert job['status']=='completed'
     assert job['prediction_id']=='prediction1'
-    assert client.get('/api/projects/'+room['id']).json()['empty_image_path']=='https://media.example.net/empty.png'
+    assert client.get('/api/projects/'+room['id']).json()['empty_image_path']=='/media/verified-empty.png'
     assert [c[0] for c in calls]==['POST','PUT','POST','GET']

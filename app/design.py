@@ -172,9 +172,15 @@ def register(app,database,media,one):
                 if previous:
                     ids=json.loads(previous["ids_json"]); cached=True
                 else:
+                    from app.costs import reserve,mark
+                    ref="rank:"+uuid.uuid4().hex
+                    with database() as db:
+                        db.execute("BEGIN IMMEDIATE")
+                        reserve(db,ref,"rank")
                     ids,usage=provider_rank(model,key,context,image)
                     with database() as db:
                         db.execute("INSERT OR IGNORE INTO design_rank_cache VALUES(?,?,?,?)",(digest,json.dumps(ids),json.dumps(usage),datetime.now(timezone.utc).isoformat()))
+                        mark(db,ref,"completed")
             method="wavespeed_cached" if cached else "wavespeed_vision_catalog"
         # Recheck inventory after provider latency; no purchase or scene write until user accepts.
         with database() as db:

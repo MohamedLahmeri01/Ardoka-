@@ -386,7 +386,9 @@ def process_job(job_id: str):
                         output = output.get("url") or output.get("model") or output.get("glb")
                     if not isinstance(output, str) or not output.startswith("https://"):
                         raise ValueError("Provider returned no HTTPS output asset")
-                    update_job(job_id, status="completed", output_url=output)
+                    update_job(job_id, status="running", output_url=output)
+                    from app.assets import persist
+                    output = persist(client, output, job["kind"], MEDIA)
                     if job["kind"] == "empty_room":
                         with database() as db:
                             db.execute("UPDATE projects SET empty_image_path=?,updated_at=? WHERE id=?",
@@ -398,6 +400,10 @@ def process_job(job_id: str):
                         with database() as db:
                             db.execute("UPDATE products SET model_path=?,status='generated_unverified' WHERE id=?",
                                        (output, job["product_id"]))
+                    update_job(job_id, status="completed", error=None)
+                    with database() as db:
+                        from app.costs import mark
+                        mark(db, job_id, "completed")
                     return
                 if status in FINISHED:
                     update_job(job_id, status="failed", error=str(data.get("error") or status)[:800])
@@ -440,6 +446,8 @@ def start_job(payload: JobStart):
                              (target_id, payload.kind)).fetchone()
         if running:
             raise HTTPException(409, "A job already exists; inspect its status before creating another paid task")
+        from app.costs import reserve
+        reserve(db,item_id,payload.kind)
         db.execute("""INSERT INTO jobs (id,kind,project_id,product_id,status,created_at,updated_at)
                       VALUES (?,?,?,?,?,?,?)""", (item_id, payload.kind, payload.project_id, payload.product_id,
                       "queued", utcnow(), utcnow()))
@@ -482,3 +490,6 @@ register_design(app, database, MEDIA, one)
 
 from app.geometry import register as register_geometry
 register_geometry(app, database, one)
+
+from app.costs import register as register_costs
+register_costs(app, database)

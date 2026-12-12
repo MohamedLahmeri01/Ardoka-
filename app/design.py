@@ -43,7 +43,7 @@ def score(p, prompt, style=""):
     return 4*len(words(prompt)&desc)+3*len(words(style)&words(p["style"]))+int(bool(p["model_path"]))
 def axes(a):
     c,s=math.cos(a),math.sin(a)
-    return ((c,s),(-s,c))
+    return ((c,-s),(s,c))
 def extent(p,a):
     c,s=abs(math.cos(a)),abs(math.sin(a))
     return ((p["width"]*c+p["depth"]*s)/2,(p["width"]*s+p["depth"]*c)/2)
